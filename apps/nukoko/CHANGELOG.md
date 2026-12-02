@@ -33,6 +33,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `autocomplete()` export (`index.js`); the roster is larger than the 25-choice
   cap, so character options can't use `addChoices`.
 
+### Removed
+- `valioa` dropped from the stream notifier's Twitch channels
+  (`streamNotifier.js`).
+
 ## Baseline — 2026-08-08
 
 Changelog tracking started here. The app predates it, so this entry records
