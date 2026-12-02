@@ -144,3 +144,6 @@ apps/twitchext/data/calibration.png
 
 # familygo debug HTML dumps (outputToFile, debug:true commands)
 debug/
+
+# chappelly scratch uploads (drone photos etc.)
+apps/chappelly/temp/
