@@ -1,12 +1,14 @@
 # streamviewer
 
-Opens [methstreams](https://methstreams.gs) in a Chrome window and cleans up every game page so it shows only:
+Opens [methstreams](https://methstreams.gy) in a Chrome window and cleans up every game page so it shows only:
 
 - the site header (to get back to the league lists),
 - the link selector (Link-1 / Link-2 / ...),
 - the video player, stretched to fill the rest of the window.
 
-League and home pages are left as they are, so you browse to a game normally and it gets cleaned up when it opens. Popup tabs opened by ads are closed straight away, and anything ads add to a game page later is removed.
+League and home pages are left as they are, so you browse to a game normally and it gets cleaned up when it opens.
+
+methstreams' NBA link now sends you to its sister site [NBAFire](https://nbafire.net), which has its own design (game pages at `/event/...` instead of `/stream/...`). Those game pages are cleaned up the same way. NBAFire's header only links to its NBA list, so use the browser's Back button to get back to methstreams' other leagues. Popup tabs opened by ads are closed straight away, and anything ads add to a game page later is removed.
 
 ## Running it
 
@@ -15,10 +17,10 @@ From the repo root:
 ```bash
 npm run streamviewer
 # or start on a different page:
-node apps/streamviewer/index.js https://methstreams.gs/league/nflstreams
+node apps/streamviewer/index.js https://methstreams.gy/league/nflstreams
 ```
 
-It opens on the NBA list by default and keeps running until you close the window.
+It opens methstreams' NBA link by default (which currently lands on NBAFire's game list) and keeps running until you close the window.
 
 ## Requirements
 
@@ -27,10 +29,10 @@ It opens on the NBA list by default and keeps running until you close the window
 
 ## How it works
 
-The cleanup is a Playwright init script, so it runs at the start of every page load in the window, not just the first one. On `/stream/` pages it:
+The cleanup is a Playwright init script, so it runs at the start of every page load in the window, not just the first one. Both sites' game pages share three things: the top-level `<header>`, `#linkSelector` and `#videoPlayer`. Where those sit differs (methstreams puts the last two in a `.player-container` directly under `<body>`; NBAFire nests them inside a grid column), so on `/stream/` and `/event/` pages it keeps those three plus whatever containers hold them:
 
-1. adds a stylesheet that hides everything except `header` and `.player-container` and lays them out as a full-height column, with the player's iframe set to 100% width and height;
-2. once the page has loaded, removes every other element from `<body>`, and keeps watching so anything added later is removed too.
+1. adds a stylesheet that hides everything else and lays the kept elements and their containers out as a full-height column, with the player's iframe set to 100% width and height. The rules only apply while the page has a `#videoPlayer`, so a page without one is left as it is instead of going blank;
+2. once the page has loaded, removes every other element along that chain (siblings of the kept elements and of each container, up to `<body>`), and keeps watching those containers so anything added later is removed too.
 
 The site's own link-switching code is untouched, so changing links still works and the new stream fills the window too.
 
@@ -46,4 +48,5 @@ Each restart is logged in the terminal as `[streamviewer] resumed (...)`. If Chr
 - The stream keeps its own 16:9 shape, so a window wider than that shows black bars on the sides. Use the player's fullscreen button to avoid them.
 - Ads *inside* the stream come from the third-party player in the iframe, which the page can't edit, so those stay.
 - Auto-resume can't fix a stream that has stopped sending video (nothing new loaded). Switch links when that happens.
-- If methstreams renames `.player-container`, `#linkSelector` or `#videoPlayer`, the cleanup stops matching and needs updating.
+- If methstreams or NBAFire renames `#linkSelector` or `#videoPlayer`, moves `<header>` out of `<body>`, or uses a game-page path other than `/stream/` or `/event/`, the cleanup stops matching and needs updating. Without `#videoPlayer` the page is just shown uncleaned.
+- NBAFire's Eastern Time clock is removed with the rest of the page, so its script logs a `textContent` error to the page's console once a second. It's harmless and doesn't show in the terminal.

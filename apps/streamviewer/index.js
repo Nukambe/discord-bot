@@ -6,32 +6,44 @@ import "dotenv/config";
  * page down to the site header, the link selector and the video player, with
  * the player stretched to fill the window. League pages are left alone so the
  * site can still be browsed normally. See README.md.
+ *
+ * Game pages come in two layouts: methstreams' own /stream/ pages, and the NBA
+ * ones, which methstreams now hands off to its sister site nbafire.net
+ * (/event/ pages, Tailwind, the player nested inside a grid column). Both
+ * share `body > header`, `#linkSelector` and `#videoPlayer`, so the cleanup
+ * keeps those plus the chain of containers that holds them, wherever it is.
  */
 
-const START_URL = process.argv[2] || "https://methstreams.gs/league/nbastreams";
+const START_URL = process.argv[2] || "https://methstreams.gy/league/nbastreams";
 const CHROME_PATH =
   process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 
 // Serialized into the page as an init script, so it runs at the start of every
 // navigation (and in every frame) — it must be self-contained. Only top-level
-// /stream/ pages are stripped.
+// game pages (/stream/ or /event/) are stripped.
 function stripStreamPage() {
-  if (window.top !== window || !location.pathname.startsWith("/stream/")) return;
+  if (window.top !== window || !/^\/(stream|event)\//.test(location.pathname)) return;
 
+  // Everything is scoped to html:has(#videoPlayer), so a page without the
+  // player (or a site redesign that renames it) is shown untouched instead of
+  // blanked. `path` = any ancestor of the link selector or player.
+  const G = "html:has(#videoPlayer)";
+  const path = ":has(#linkSelector, #videoPlayer)";
   const css = `
-    html, body { height: 100% !important; margin: 0 !important; padding: 0 !important;
-                 overflow: hidden !important; background: #111 !important; }
-    body { display: flex !important; flex-direction: column !important; }
-    body > *:not(header):not(.player-container) { display: none !important; }
-    header { flex: 0 0 auto !important; }
-    .player-container { flex: 1 1 auto !important; display: flex !important; flex-direction: column !important;
-                        min-height: 0 !important; width: 100% !important; max-width: none !important;
-                        margin: 0 !important; padding: 0 !important; box-sizing: border-box !important; }
-    #linkSelector { flex: 0 0 auto !important; margin: 6px 0 !important; }
-    #videoPlayer { flex: 1 1 auto !important; min-height: 0 !important; height: auto !important;
-                   width: 100% !important; max-width: none !important; margin: 0 !important;
-                   padding: 0 !important; border-radius: 0 !important; }
-    #videoPlayer iframe { width: 100% !important; height: 100% !important; border-radius: 0 !important; display: block; }
+    ${G}, ${G} body { height: 100% !important; margin: 0 !important; padding: 0 !important;
+                      overflow: hidden !important; background: #111 !important; }
+    ${G} body :not(body > header, body > header *, #linkSelector, #linkSelector *,
+                   #videoPlayer, #videoPlayer *, ${path}) { display: none !important; }
+    ${G} body, ${G} body ${path} {
+      display: flex !important; flex-direction: column !important; flex: 1 1 auto !important;
+      min-height: 0 !important; width: 100% !important; max-width: none !important;
+      margin: 0 !important; padding: 0 !important; gap: 0 !important; box-sizing: border-box !important; }
+    ${G} body > header { flex: 0 0 auto !important; }
+    ${G} #linkSelector { flex: 0 0 auto !important; margin: 6px 0 !important; }
+    ${G} #videoPlayer { flex: 1 1 auto !important; min-height: 0 !important; height: auto !important;
+                        width: 100% !important; max-width: none !important; margin: 0 !important;
+                        padding: 0 !important; border-radius: 0 !important; }
+    ${G} #videoPlayer iframe { width: 100% !important; height: 100% !important; border-radius: 0 !important; display: block; }
   `;
 
   // Init scripts run before <html> exists, so wait for the parser to create it.
@@ -45,25 +57,43 @@ function stripStreamPage() {
     if (document.documentElement) { obs.disconnect(); addStyle(); }
   }).observe(document, { childList: true });
 
+  // Removes every sibling of the kept elements and of their ancestors, so the
+  // page holds only header → … → link selector / player. Returns the ancestors
+  // (the containers to watch), or null if this page has no player.
   const strip = () => {
-    for (const el of [...document.body.children]) {
-      if (el.tagName !== "HEADER" && !el.classList.contains("player-container") && el.tagName !== "STYLE") el.remove();
+    const player = document.getElementById("videoPlayer");
+    if (!player) return null;
+    const keep = [document.querySelector("body > header"), document.getElementById("linkSelector"), player]
+      .filter(Boolean);
+    const ancestors = new Set([document.body]);
+    for (const el of keep) {
+      for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) ancestors.add(p);
     }
+    for (const parent of ancestors) {
+      for (const el of [...parent.children]) {
+        if (!keep.includes(el) && !ancestors.has(el) && el.tagName !== "STYLE") el.remove();
+      }
+    }
+    return ancestors;
   };
   document.addEventListener("DOMContentLoaded", () => {
-    strip();
-    // Late-injected overlays/ads get removed as soon as they appear.
-    new MutationObserver(strip).observe(document.body, { childList: true });
+    const ancestors = strip();
+    if (!ancestors) return;
+    // Late-injected overlays/ads get removed as soon as they appear — at the
+    // top of <body> or anywhere along the path to the player. The player's
+    // own contents aren't watched, so switching links still works.
+    const obs = new MutationObserver(strip);
+    for (const el of ancestors) obs.observe(el, { childList: true });
   });
 }
 
-// Also an init script, but for every frame on a /stream/ page — the <video>
+// Also an init script, but for every frame on a game page — the <video>
 // lives inside the third-party player's iframe (sometimes nested), which the
 // top page can't reach. Restarts any video that pauses or stalls on its own;
 // a pause right after a click or key press in that frame counts as the user's
 // and is left alone until they press play again.
 function keepPlaying() {
-  if (window.top === window && !location.pathname.startsWith("/stream/")) return;
+  if (window.top === window && !/^\/(stream|event)\//.test(location.pathname)) return;
 
   const log = (msg) => console.log(`[streamviewer] ${msg}`);
   const userPaused = new WeakSet();
