@@ -1,4 +1,5 @@
 import { AttachmentBuilder } from "discord.js";
+import { createHash } from "node:crypto";
 import { COLLECTIBLE_CATEGORIES, COLLECTIBLES_SOURCE_URL, getCollectibles } from "./getCollectibles.js";
 import { getDb, updateLastPosts } from "./db.js";
 import { gridBatches } from "./imageGrid.js";
@@ -35,6 +36,26 @@ const SEEN_CAP = 150;
 const AWAITING_ART_MAX_DAYS = 60;
 
 /**
+ * SHA-1s of artwork known to be a stand-in rather than an item's real art. Not every missing
+ * asset is a 404: the Dark Phoenix shield (87119) came back as a blank blue shield with
+ * Mr. M on it and was posted under that name (2026-11-26). An image matching one of these is
+ * treated exactly like a 404 — the item is held back until its real art is up. Every
+ * download's hash is logged, so a new stand-in can be added here from the console output.
+ * (Two different items served byte-identical art are caught without being listed; see
+ * dropPlaceholderArt.)
+ */
+const PLACEHOLDER_ART_SHA1 = new Set([
+  "606cd8d82ec28524e9bceeea339ed7cb2df215e3", // blank blue shield with Mr. M
+]);
+
+/**
+ * Items that were posted with placeholder art before it was recognised, put back on the
+ * awaiting-artwork list once (tracked by id in `db.lastPosts.spoilersRequeued`) so their real
+ * art is posted when it lands. The image URL is taken from the item's page-1 record.
+ */
+const REQUEUE_FOR_ART = [{ category: "shields", itemId: 87119, name: "Dark Phoenix" }];
+
+/**
  * Post any collectibles that have appeared on the wiki's dice skins / shields / tokens
  * category pages since the last check: one plain message per category listing the new names,
  * with that category's artwork attached underneath.
@@ -65,7 +86,9 @@ const AWAITING_ART_MAX_DAYS = 60;
  * re-checks those URLs (plain HTTPS, no browser), and once one answers the item is posted in
  * its category like a new one. Per request, a post only ever lists items it has the art
  * for, so no line carries an "(image unavailable)" note any more — the earliest posts did,
- * which is what seedAwaitingArtFromChannel reads back.
+ * which is what seedAwaitingArtFromChannel reads back. Art that does answer but is a stand-in
+ * (a known placeholder hash, or the same bytes as another item this run — dropPlaceholderArt)
+ * counts as missing and is held back the same way.
  *
  * Called from the nightly 7:30pm cron (the 'collectible-spoilers' job in index.js) and the
  * manual /spoilers command.
@@ -93,6 +116,7 @@ export const postCollectibleSpoilers = async (client, opts = {}) => {
   // post) every night for as long as the db stayed unreachable. Better to skip a night.
   let seenByCategory = {};
   let awaitingArt = [];
+  let requeued = [];
   if (!debug) {
     let db;
     try {
@@ -108,6 +132,17 @@ export const postCollectibleSpoilers = async (client, opts = {}) => {
     // without artwork are only recorded in the channel, so they're read back from there once.
     const stored = db?.lastPosts?.spoilersAwaitingArt;
     awaitingArt = Array.isArray(stored) ? stored : await seedAwaitingArtFromChannel(client, byCategory);
+
+    requeued = Array.isArray(db?.lastPosts?.spoilersRequeued) ? db.lastPosts.spoilersRequeued : [];
+    const since = new Date().toISOString();
+    for (const entry of REQUEUE_FOR_ART) {
+      if (requeued.includes(entry.itemId)) continue;
+      if (!awaitingArt.some((e) => e.itemId === entry.itemId)) {
+        console.log(`🔁 Re-checking artwork for "${entry.name}" — it was posted with a placeholder`);
+        awaitingArt = [...awaitingArt, { ...entry, imageUrl: "", since }];
+      }
+      requeued = [...requeued, entry.itemId];
+    }
   }
 
   const newByCategory = new Map();
@@ -138,19 +173,13 @@ export const postCollectibleSpoilers = async (client, opts = {}) => {
   // One request per new item decides whether its artwork is up, and downloads it for
   // attaching. Plain HTTPS against the asset CDN — no Chrome needed. An item without it is
   // held back until it lands (below); it's already in nextSeen, so it isn't "new" again.
-  const heldBack = [];
-  for (const [category, items] of newByCategory) {
+  for (const items of newByCategory.values()) {
     for (const item of items) item.image = await downloadItemImage(item);
-    heldBack.push(...items.filter((item) => !item.image).map((item) => ({ category, ...item })));
-    const withArt = items.filter((item) => item.image);
-    if (withArt.length) newByCategory.set(category, withArt);
-    else newByCategory.delete(category);
   }
 
   // Items held back earlier get the same check; the ones that answer now are posted under
   // their category, after whatever is new there. Debug leaves the list alone.
-  const landedByCategory = new Map();
-  const stillAwaiting = [];
+  const rechecked = [];
   if (!debug) {
     const expiry = Date.now() - AWAITING_ART_MAX_DAYS * 24 * 60 * 60 * 1000;
     for (const entry of awaitingArt) {
@@ -166,8 +195,27 @@ export const postCollectibleSpoilers = async (client, opts = {}) => {
         imageUrl: current?.imageUrl || entry.imageUrl,
       };
       item.image = await downloadItemImage(item);
+      rechecked.push({ entry, item });
+    }
+  }
+
+  // Only now, with every image of this run in hand, can a stand-in be told from real art.
+  dropPlaceholderArt([...[...newByCategory.values()].flat(), ...rechecked.map(({ item }) => item)]);
+
+  const heldBack = [];
+  for (const [category, items] of newByCategory) {
+    heldBack.push(...items.filter((item) => !item.image).map((item) => ({ category, ...item })));
+    const withArt = items.filter((item) => item.image);
+    if (withArt.length) newByCategory.set(category, withArt);
+    else newByCategory.delete(category);
+  }
+
+  const landedByCategory = new Map();
+  const stillAwaiting = [];
+  if (!debug) {
+    for (const { entry, item } of rechecked) {
       if (!item.image) {
-        stillAwaiting.push(entry);
+        stillAwaiting.push({ ...entry, imageUrl: item.imageUrl || entry.imageUrl || "" });
         continue;
       }
       console.log(`🖼️ Artwork landed for "${item.name}" — posting it`);
@@ -194,14 +242,14 @@ export const postCollectibleSpoilers = async (client, opts = {}) => {
     console.log("ℹ️ No new collectibles to post");
     // Still recorded: this is what makes a first run seed silently, and it keeps the stored
     // ids tracking page 1 as newer items arrive.
-    if (!debug) await recordState(client, seenByCategory, nextSeen, stillAwaiting);
+    if (!debug) await recordState(client, seenByCategory, nextSeen, stillAwaiting, requeued);
     return;
   }
 
   const posted = await sendSpoilerPost({ client, sections, debug });
   if (!posted) return; // send failed — leave state untouched so the next run retries
 
-  if (!debug) await recordState(client, seenByCategory, nextSeen, stillAwaiting);
+  if (!debug) await recordState(client, seenByCategory, nextSeen, stillAwaiting, requeued);
   console.log("🏁 Finished collectible spoilers check\n");
 };
 
@@ -239,12 +287,39 @@ function mergeSeen(items, seen = []) {
  * @param {Record<string, number[]>} nextSeen - ids remembered after this run, per category
  * @param {Array<{ category: string, itemId: number, name: string, imageUrl: string, since: string }>} awaitingArt
  *   items held back because their artwork isn't up yet
+ * @param {number[]} requeued - REQUEUE_FOR_ART ids already put back on that list
  */
-async function recordState(client, seenByCategory, nextSeen, awaitingArt) {
+async function recordState(client, seenByCategory, nextSeen, awaitingArt, requeued) {
   await updateLastPosts(client, {
     spoilers: { ...seenByCategory, ...nextSeen },
     spoilersAwaitingArt: awaitingArt,
+    spoilersRequeued: requeued,
   });
+}
+
+/**
+ * Clear `image` on every item whose download is a stand-in rather than its real artwork, so
+ * it's held back like a 404. Two tests: the hash is a known placeholder
+ * (PLACEHOLDER_ART_SHA1), or two different items in this run came back byte-identical —
+ * real collectibles never share art, so that only happens when the wiki or CDN hands several
+ * not-yet-drawn items the same stand-in.
+ * @param {Array<{ itemId: number, name: string, image: { sha1: string }|null }>} items
+ */
+function dropPlaceholderArt(items) {
+  const idsByHash = new Map();
+  for (const { itemId, image } of items) {
+    if (!image) continue;
+    idsByHash.set(image.sha1, new Set([...(idsByHash.get(image.sha1) ?? []), itemId]));
+  }
+  for (const item of items) {
+    if (!item.image) continue;
+    const known = PLACEHOLDER_ART_SHA1.has(item.image.sha1);
+    if (!known && idsByHash.get(item.image.sha1).size < 2) continue;
+    console.log(
+      `🎭 "${item.name}" has placeholder art (${known ? "known stand-in" : "same image as another item"}, sha1 ${item.image.sha1}) — holding it back`
+    );
+    item.image = null;
+  }
 }
 
 /**
@@ -362,10 +437,11 @@ async function sendSpoilerPost({ client, sections, debug }) {
  *
  * A missing asset is a 404 from the CDN, not a missing URL: the wiki lists an item as soon
  * as it knows the name, with the image path it *will* have. The 404 body is an HTML error
- * page, so the response is checked rather than just saved.
+ * page, so the response is checked rather than just saved. A 200 can still be a stand-in;
+ * the returned hash is what dropPlaceholderArt checks for that.
  *
  * @param {{ itemId: number, name: string, imageUrl: string }} item
- * @returns {Promise<{ name: string, data: Buffer }|null>} null when the artwork isn't up yet.
+ * @returns {Promise<{ name: string, data: Buffer, sha1: string }|null>} null when the artwork isn't up yet.
  */
 async function downloadItemImage(item) {
   if (!item.imageUrl) return null;
@@ -376,7 +452,9 @@ async function downloadItemImage(item) {
       return null;
     }
     const data = Buffer.from(await res.arrayBuffer());
-    return { name: attachmentName(item), data };
+    const sha1 = createHash("sha1").update(data).digest("hex");
+    console.log(`🖼️ Artwork for "${item.name}": ${data.length} bytes, sha1 ${sha1}`);
+    return { name: attachmentName(item), data, sha1 };
   } catch (err) {
     console.warn(`⚠️ Couldn't download artwork for "${item.name}":`, err?.message || err);
     return null;

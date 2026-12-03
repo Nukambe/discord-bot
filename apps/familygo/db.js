@@ -84,6 +84,9 @@ export const defaultDb = () => ({
     // no default on purpose: absent means "never built", which makes the spoilers job read
     // the earlier posts back from its channel once, and a default here would be filled in
     // by every other job's updateLastPosts write before that could happen.
+    // spoilersRequeued — itemIds from REQUEUE_FOR_ART (postCollectibleSpoilers.js) already put
+    // back on spoilersAwaitingArt, so each posted-with-placeholder item is requeued only once.
+    // Absent = none yet.
   },
   ts: Date.now(),
 });

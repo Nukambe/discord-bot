@@ -44,6 +44,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the cycle carries on as it was. `/gift-pool view` shows a pinned pick.
 
 ### Fixed
+- The collectible spoilers post no longer shows a placeholder picture as an
+  item's art. The Dark Phoenix shield went out as a blank shield with Mr. M on
+  it, because the bot only held back items whose art was missing outright.
+  Placeholder art (a known stand-in, or two items with the exact same picture)
+  is now held back too, and the item is posted once its real art is up. Dark
+  Phoenix is re-checked, so its real shield will be posted when it lands.
 - A wiki article whose link a member had pasted into a news channel was never
   posted: the "already posted?" check counted anyone's message. It now only
   counts the bot's own posts — for news articles, free dice links and the
