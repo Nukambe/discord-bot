@@ -14,7 +14,11 @@ import "dotenv/config";
  * keeps those plus the chain of containers that holds them, wherever it is.
  */
 
-const START_URL = process.argv[2] || "https://methstreams.gy/league/nbastreams";
+// NBA games live on nbafire.net, so start there directly rather than through
+// methstreams' redirects (which have pointed at dead domains before). The
+// methstreams home page is the fallback.
+const NBA_LIST = "https://nbafire.net/nba-streams";
+const START_URLS = process.argv[2] ? [process.argv[2]] : [NBA_LIST, "https://methstreams.gy/"];
 const CHROME_PATH =
   process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 
@@ -160,7 +164,22 @@ const page = await context.newPage();
 context.on("page", (p) => { if (p !== page) p.close().catch(() => {}); });
 page.on("console", (msg) => { if (msg.text().startsWith("[streamviewer]")) console.log(msg.text()); });
 
-await page.goto(START_URL, { waitUntil: "domcontentloaded", timeout: 60000 });
+// methstreams' header "NBA" link (/league/nbastreams) redirects to the dead
+// methstreams.gs domain; send it to the NBA list instead. (The home page's NBA
+// card, /league/nbastreams44, still redirects correctly.)
+await context.route(/^https?:\/\/(www\.)?methstreams\.[a-z]+\/league\/nbastreams\/?$/, (route) =>
+  route.fulfill({ status: 302, headers: { location: NBA_LIST } }));
+
+// Try each start page in turn. If none loads (offline, or every domain has
+// moved), leave the window on Chrome's error page so an address can be typed.
+for (const url of START_URLS) {
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
+    break;
+  } catch (err) {
+    console.log(`[streamviewer] couldn't open ${url}: ${String(err.message).split("\n")[0]}`);
+  }
+}
 console.log("streamviewer open — browse freely; game pages get stripped. Close the window to exit.");
 // Closing the window doesn't always take Chrome's process down with it, so
 // treat the page closing as the exit signal too, not just the disconnect.

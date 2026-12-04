@@ -8,7 +8,9 @@ Opens [methstreams](https://methstreams.gy) in a Chrome window and cleans up eve
 
 League and home pages are left as they are, so you browse to a game normally and it gets cleaned up when it opens.
 
-methstreams' NBA link now sends you to its sister site [NBAFire](https://nbafire.net), which has its own design (game pages at `/event/...` instead of `/stream/...`). Those game pages are cleaned up the same way. NBAFire's header only links to its NBA list, so use the browser's Back button to get back to methstreams' other leagues. Popup tabs opened by ads are closed straight away, and anything ads add to a game page later is removed.
+methstreams' NBA link now sends you to its sister site [NBAFire](https://nbafire.net), which has its own design (game pages at `/event/...` instead of `/stream/...`). Those game pages are cleaned up the same way. NBAFire's header only links to its NBA list, so use the browser's Back button to get back to methstreams' other leagues.
+
+Popup tabs opened by ads are closed straight away, and anything ads add to a game page later is removed.
 
 ## Running it
 
@@ -20,7 +22,9 @@ npm run streamviewer
 node apps/streamviewer/index.js https://methstreams.gy/league/nflstreams
 ```
 
-It opens methstreams' NBA link by default (which currently lands on NBAFire's game list) and keeps running until you close the window.
+It opens NBAFire's game list (`https://nbafire.net/nba-streams`) by default, falling back to the methstreams home page if that doesn't load, and keeps running until you close the window. If no start page loads (no internet, or the domains have moved again), the window stays open on Chrome's error page so you can type an address.
+
+methstreams' header NBA link (`/league/nbastreams`) redirects to the dead `methstreams.gs` domain, so streamviewer sends that link straight to NBAFire's list instead. The home page's NBA card (`/league/nbastreams44`) works on its own and is left alone.
 
 ## Requirements
 
@@ -49,4 +53,5 @@ Each restart is logged in the terminal as `[streamviewer] resumed (...)`. If Chr
 - Ads *inside* the stream come from the third-party player in the iframe, which the page can't edit, so those stay.
 - Auto-resume can't fix a stream that has stopped sending video (nothing new loaded). Switch links when that happens.
 - If methstreams or NBAFire renames `#linkSelector` or `#videoPlayer`, moves `<header>` out of `<body>`, or uses a game-page path other than `/stream/` or `/event/`, the cleanup stops matching and needs updating. Without `#videoPlayer` the page is just shown uncleaned.
+- methstreams keeps changing domains (`.gs` → `.gy`, with some old redirects still pointing at `.gs`). If the start pages stop loading, update `NBA_LIST` and the fallback in `index.js`.
 - NBAFire's Eastern Time clock is removed with the rest of the page, so its script logs a `textContent` error to the page's console once a second. It's harmless and doesn't show in the terminal.
